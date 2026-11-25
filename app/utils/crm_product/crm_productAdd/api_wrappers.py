@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from config import create_crm_session
 from .excel_data_loader import load_product_data, load_alias_data
 from .excel_reader import read_excel_file, filter_sheets_by_mode, build_items
-from .crm_processor import process_items, _query_product_list, _find_existed_children, _get_brand_info
+from .crm_processor import process_items, _query_product_list_from_db, _find_existed_children, _get_brand_info
 from .crm_updateView import update_brand_code_if_changed
 from .result_saver import save_multi_sheet_results
 
@@ -66,7 +66,8 @@ def _process_excel_file(file_path: str, mode: str, company: str = 'fsbbr', progr
                 items, product_df, alias_df, session,
                 progress_callback=progress_callback,
                 progress_offset=processed,
-                total_items=total_items
+                total_items=total_items,
+                company=company
             )
 
             all_results[sheet_name] = {
@@ -225,10 +226,10 @@ def check_excel_items_wrapper(file_path: str, mode: str, company: str = 'fsbbr',
 
             oe = entry['oe']
             if oe not in oe_children_cache:
-                oe_children_cache[oe] = _query_product_list(session, oe)
+                oe_children_cache[oe] = _query_product_list_from_db(company, oe)
             children = oe_children_cache[oe]
 
-            existed_children = _find_existed_children(oe, entry['brand'], children) if children is not None else []
+            existed_children = _find_existed_children(oe, entry['brand'], children) if children else []
             if existed_children:
                 # 已存在：按文件行计 1 条；明细按 CRM 命中全展开（brand_code/product_id 直接取自 list 接口）
                 matched_count += 1
@@ -341,7 +342,8 @@ def create_confirmed_items_wrapper(file_path: str, confirmed_items: list, mode: 
                 items, product_df, alias_df, session,
                 progress_callback=progress_callback,
                 progress_offset=processed,
-                total_items=total
+                total_items=total,
+                company=company
             )
 
             columns = sheet_info['columns']

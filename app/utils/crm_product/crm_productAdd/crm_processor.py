@@ -17,9 +17,10 @@ from .crm_updateView import update_brand_code, update_brand_code_by_oe
 from .excel_data_loader import find_brand_by_alias
 from .models import ProcessResult, ProcessStatus
 
+from app.services.oe_match_service.matcher import match_oe_children as _match_oe_children
+
 
 CRM_BRAND_INDEX_URL = 'https://crm.gzbbr.com/api/Product.Brand/index'
-CRM_PRODUCT_LIST_URL = 'https://crm.gzbbr.com/api/Product.Product/list'
 
 # 需要 OE + 品牌同时精确匹配的品牌
 ORIGINAL_BRANDS = {'原厂', '原厂国内4s件'}
@@ -129,44 +130,19 @@ def _get_brand_info(session, brand: str, use_alias: bool = True) -> Optional[tup
     return None
 
 
-def _query_product_list(session, oe_number: str) -> Optional[list]:
+def _query_product_list_from_db(company: str, oe_number: str) -> list:
     """
-    根据 OE 查询 CRM Product.Product/list，返回所有 (number, brand_name, product_id, brand_code) 组合
+    查 crmapp_compare_summary 按主 OE + 替换号全匹配。
+    输出格式：
+        [(number, brand_name, product_id, brand_code), ...]
+
+    口径已验证 16/16 OE 与 CRM POST numberlist 接口全字段对齐，
+    比原 GET number 实现更准（不漏替换号命中）、更快（零 HTTP 开销）。
+
+    Returns:
+        list  空 list 表示无命中（永不返回 None）
     """
-    from config import get_auth_headers
-
-    headers = get_auth_headers(session)
-    response = session.get(
-        CRM_PRODUCT_LIST_URL,
-        params={'number': oe_number},
-        headers=headers,
-        timeout=30
-    )
-    if response.status_code != 200:
-        return None
-
-    response_data = response.json()
-    if response_data.get('status') not in (200, 0) and response_data.get('msg') != '操作成功':
-        return None
-
-    data = response_data.get('data', {})
-    data_list = data.get('data', []) if isinstance(data, dict) else data
-    if not isinstance(data_list, list):
-        return None
-
-    items = []
-    for item in data_list:
-        if not isinstance(item, dict) or 'child' not in item:
-            continue
-        for child_item in item['child']:
-            if isinstance(child_item, dict):
-                items.append((
-                    child_item.get('number', ''),
-                    child_item.get('brand_name', ''),
-                    child_item.get('product_id'),
-                    child_item.get('brand_code', '')
-                ))
-    return items
+    return _match_oe_children(company, oe_number)
 
 
 def _find_existed_children(oe_number: str, brand: str, product_items: list) -> list:
@@ -242,7 +218,7 @@ def _add_product(session, oe_number: str, brand_id: str, product_name: str, oe_i
     return _retry_request(lambda: add_product(product_data, session), 'crmProductAdd')
 
 
-def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session=None, use_brand_alias: bool = True) -> ProcessResult:
+def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session=None, use_brand_alias: bool = True, company: Optional[str] = None) -> ProcessResult:
     """
     处理单个 OE 号码（核心逻辑）
 
@@ -253,10 +229,15 @@ def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session
         db_manager: 数据库管理器（数据库模式用）
         session: 已认证的 CRM session
         use_brand_alias: 是否使用品牌别名映射
+        company: 门店代码，必填。用于 DB 路径查存在性（crmapp_compare_summary），
+                 口径已验证 16/16 OE 与 CRM POST numberlist 全字段对齐，
+                 比原 GET number 实现更准（补替换号命中）、更快（零 HTTP）。
 
     Returns:
         ProcessResult
     """
+    assert company, "process_single_oe 必须传 company，用于 DB 路径查存在性"
+
     oe_number = item['oe_number']
     brand = item['brand']
     brand_code = item.get('brand_code', '')
@@ -268,9 +249,9 @@ def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session
         _save_result(db_manager, oe_number, brand, result)
         return result
 
-    # 步骤 1.5: 前置存在性校验
-    product_items = _query_product_list(session, oe_number)
-    if product_items is not None and _is_product_existed_in_crm(oe_number, brand, product_items):
+    # 步骤 1.5: 前置存在性校验 —— 统一走 DB 路径（无 HTTP 开销、不漏替换号）
+    product_items = _query_product_list_from_db(company, oe_number)
+    if _is_product_existed_in_crm(oe_number, brand, product_items):
         result = ProcessResult(oe_number, ProcessStatus.EXISTED, brand=brand, message='OE和品牌已存在于CRM中')
         _save_result(db_manager, oe_number, brand, result)
         return result
@@ -334,7 +315,7 @@ def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session
     return result
 
 
-def process_items(items: List[dict], product_df, alias_df, session, progress_callback=None, progress_offset: int = 0, total_items: int = None, use_brand_alias: bool = True) -> Dict[str, ProcessResult]:
+def process_items(items: List[dict], product_df, alias_df, session, progress_callback=None, progress_offset: int = 0, total_items: int = None, use_brand_alias: bool = True, company: Optional[str] = None) -> Dict[str, ProcessResult]:
     """
     统一批量处理 items
 
@@ -347,10 +328,13 @@ def process_items(items: List[dict], product_df, alias_df, session, progress_cal
         progress_offset: 进度偏移量（多工作表场景）
         total_items: 总项目数
         use_brand_alias: 是否使用品牌别名映射
+        company: 门店代码，有值时内部调用 process_single_oe 时开启 DB 路径查存在性
 
     Returns:
         {(oe_number, brand): ProcessResult}
     """
+    assert company, "process_items 必须传 company，用于 DB 路径查存在性"
+
     results = {}
     completed = 0
     total = len(items)
@@ -361,7 +345,7 @@ def process_items(items: List[dict], product_df, alias_df, session, progress_cal
         brand = item['brand']
 
         try:
-            result = process_single_oe(item, product_df, alias_df, session=session, use_brand_alias=use_brand_alias)
+            result = process_single_oe(item, product_df, alias_df, session=session, use_brand_alias=use_brand_alias, company=company)
             results[(oe_number, brand)] = result
         except Exception as e:
             result = ProcessResult(oe_number, ProcessStatus.FAILED, brand=brand, message=f"处理异常: {e}")

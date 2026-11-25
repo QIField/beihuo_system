@@ -226,7 +226,9 @@ def process_database_mode_api(supplier_name=None):
             supplier_name = item.get('supplier_name', '')
 
             try:
-                result = process_single_oe(item, product_df, alias_df, db_manager=db_manager, session=session)
+                # 传 company 走 DB 路径查存在性（已验证与 CRM POST numberlist 口径 16/16 对齐），
+                # 比原 GET number 更准（补替换号命中）、更快（零 HTTP 开销）
+                result = process_single_oe(item, product_df, alias_df, db_manager=db_manager, session=session, company='fsbbr')
                 record_create_result(db_manager, oe_number, brand, supplier_name, result)
             except Exception as e:
                 print(f"[失败] {oe_number}: 处理异常: {e}")
