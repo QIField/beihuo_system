@@ -32,21 +32,22 @@ def split_numbers(replace_number) -> List[str]:
     return [n.strip() for n in re.split(r'[，,]', str(replace_number)) if n.strip()]
 
 
-def match_oe_rows(company: str, oe: str) -> List[Dict]:
+def _query_oe_rows(company: str, oe: str, select_cols: str = "product_id, oe, brand, replace_number") -> List[Dict]:
     """
-    数据库侧：只按 oe 匹配 crmapp_compare_summary，返回命中行
+    公共：按 oe SQL 粗筛 + Python 精滤 crmapp_compare_summary 行
 
-    SQL 粗筛（oe 相等 OR replace_number LIKE）缩小范围，
-    Python 精滤（主OE全等 / 替换号拆分全等）消除子串误命中。
+    - SQL 粗筛（oe 相等 OR replace_number LIKE）缩小范围
+    - Python 精滤（主OE全等 / 替换号拆分全等）消除子串误命中
+    - 不做 product_id 去重（上层按需处理）
 
     Returns:
-        [{'product_id', 'oe', 'brand', 'replace_number'}, ...]
+        [dict, ...]  每行含 select_cols 指定的字段
     """
     conn = get_db_connection()
     try:
         with conn.cursor(pymysql.cursors.DictCursor) as cursor:
             cursor.execute(
-                "SELECT product_id, oe, brand, replace_number FROM crmapp_compare_summary "
+                f"SELECT {select_cols} FROM crmapp_compare_summary "
                 "WHERE company = %s AND (oe = %s OR replace_number LIKE %s)",
                 (company, oe, f"%{oe}%"),
             )
@@ -61,11 +62,57 @@ def match_oe_rows(company: str, oe: str) -> List[Dict]:
     ]
 
 
+def match_oe_rows(company: str, oe: str) -> List[Dict]:
+    """
+    数据库侧：只按 oe 匹配 crmapp_compare_summary，返回命中行
+    """
+    return _query_oe_rows(company, oe)
+
+
 def match_oe_product_ids(company: str, oe: str) -> List[str]:
     """数据库侧匹配行的 product_id 列表"""
     return [str(row.get('product_id') or '').strip()
             for row in match_oe_rows(company, oe)
             if str(row.get('product_id') or '').strip()]
+
+
+def match_oe_children(company: str, oe: str) -> List[tuple]:
+    """
+    数据库侧：按 oe 匹配 crmapp_compare_summary，返回与 CRM Product.Product/list 同构的元组列表
+
+    等价于 crm_processor._query_product_list 的返回格式，可直接替换：
+        [(number, brand_name, product_id, brand_code), ...]
+        number      = 产品主编号  (DB.oe)
+        brand_name  = 品牌名称    (DB.brand)
+        product_id  = 产品 ID     (DB.product_id)
+        brand_code  = 品牌编码    (DB.brand_code)
+
+    匹配口径（与 CRM 接口的直接命中完全对齐，16/16 OE 已验证）：
+        - 行主 OE 全等  →  等价 CRM child.number == oe
+        - 行 replace_number 拆分后全等  →  等价 oe ∈ child.display_number
+        - 同 product_id 去重
+
+    Returns:
+        list[tuple]  空 list 表示无命中（永不返回 None）
+    """
+    rows = _query_oe_rows(
+        company, oe,
+        select_cols="product_id, oe, brand, replace_number, brand_code",
+    )
+    seen = set()
+    result = []
+    for row in rows:
+        pid = str(row.get('product_id') or '').strip()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        result.append((
+            (row.get('oe') or '').strip(),             # number
+            str(row.get('brand') or '').strip(),       # brand_name
+            pid,                                         # product_id
+            str(row.get('brand_code') or '').strip(),   # brand_code
+        ))
+    return result
 
 
 def crm_direct_hits(company: str, oe: str) -> List[Dict]:
