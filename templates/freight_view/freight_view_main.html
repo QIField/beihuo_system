@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>运费查看</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='layui/css/layui.css') }}">
+    <style>
+        body { background: #f2f2f2; padding: 15px; }
+        .fv-wrap { background: #fff; border-radius: 4px; padding: 16px 18px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
+        .fv-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #f0f0f0; }
+        .fv-title { font-size: 18px; font-weight: 600; color: #333; }
+        .fv-search { display: flex; align-items: center; gap: 8px; }
+        .fv-search input { width: 240px; }
+        /* 金额等宽字体 */
+        .fv-num { font-family: 'Consolas', 'Roboto Mono', monospace; font-variant-numeric: tabular-nums; }
+        /* 照片单元格 */
+        .fv-photo-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 22px; padding: 0 8px; background: #1E9FFF; color: #fff; border-radius: 3px; font-size: 12px; cursor: pointer; }
+        .fv-photo-badge:hover { background: #168add; }
+        .fv-photo-empty { color: #ddd; text-align: center; }
+        /* layui table 对齐修正 */
+        .layui-table-view .layui-table th { background-color: #fafbfc; font-weight: 600; color: #333; font-size: 13px; }
+        .layui-table-view .layui-table td { font-size: 13px; }
+        .layui-table-view .layui-table-cell { height: 38px; line-height: 38px; }
+    </style>
+</head>
+<body>
+    <div class="fv-wrap">
+        <!-- 标题 + 搜索 -->
+        <div class="fv-header">
+            <span class="fv-title">运费查看</span>
+            <div class="fv-search">
+                <input type="text" id="fvKeyword" class="layui-input" placeholder="客户名称 / 订单号 搜索" autocomplete="off">
+                <button type="button" class="layui-btn layui-btn-sm" id="fvBtnSearch">
+                    <i class="layui-icon layui-icon-search"></i> 搜索
+                </button>
+                <button type="button" class="layui-btn layui-btn-sm layui-btn-primary" id="fvBtnReset">重置</button>
+            </div>
+        </div>
+
+        <!-- 表格 -->
+        <table id="fvTable" lay-filter="fvTable"></table>
+    </div>
+
+    <!-- 照片查看弹窗 -->
+    <script type="text/html" id="fvPhotoTpl">
+        <div style="padding:16px; text-align:center;">
+            <div id="fvPhotoList" style="display:flex; flex-wrap:wrap; gap:10px; justify-content:center;"></div>
+        </div>
+    </script>
+
+    <script src="{{ url_for('static', filename='layui/layui.js') }}"></script>
+    <script>
+    layui.use(['table', 'layer', 'form', 'laytpl'], function(){
+        var table = layui.table;
+        var layer = layui.layer;
+        var $ = layui.$;
+
+        // ========= 工具函数 =========
+        function fmtAmount(val) {
+            if (val === null || val === undefined || val === '') return '<span class="fv-num fv-photo-empty">-</span>';
+            var n = parseFloat(val);
+            if (isNaN(n)) return '<span class="fv-num fv-photo-empty">-</span>';
+            return '<span class="fv-num" style="font-weight:500;">¥' + n.toFixed(2) + '</span>';
+        }
+
+        function parsePhotos(photosStr) {
+            if (!photosStr) return [];
+            try { var arr = JSON.parse(photosStr); if (Array.isArray(arr)) return arr; } catch(e) { /* not JSON */ }
+            return String(photosStr).split(',').map(function(s){ return s.trim(); }).filter(Boolean);
+        }
+
+        // ========= 表格渲染 =========
+        var currentSortField = null;
+        var currentSortOrder = 'desc';
+
+        var tableIns = table.render({
+            elem: '#fvTable',
+            url: '/new/api/freight_view/list',
+            method: 'GET',
+            where: { keyword: '' },
+            page: true,
+            limit: 20,
+            limits: [10, 20, 50, 100],
+            sort: { field: 'created_at', type: 'desc' },
+            cols: [[
+                { field: 'id', title: 'ID', width: 80, align: 'center', sort: true },
+                { field: 'customer', title: '客户名字', minWidth: 180, align: 'left', sort: true },
+                { field: 'order_no', title: '订单号', minWidth: 220, align: 'left', sort: true },
+                { title: '照片', width: 90, align: 'center', templet: function(d){
+                    var photos = parsePhotos(d.photos);
+                    if (photos.length === 0) return '<span class="fv-photo-empty">-</span>';
+                    return '<span class="fv-photo-badge" data-photos="' + encodeURIComponent(JSON.stringify(photos)) + '">' + photos.length + ' 张</span>';
+                }},
+                { field: 'yunfei', title: '运费金额', width: 140, align: 'right', sort: true, templet: function(d){
+                    var val = d.yunfei;
+                    if (val === null || val === undefined || val === '') return '<span class="fv-num fv-photo-empty">-</span>';
+                    var n = parseFloat(val);
+                    if (isNaN(n)) return '<span class="fv-num">' + val + '</span>';
+                    return '<span class="fv-num">¥' + n.toFixed(2) + '</span>';
+                }},
+                { field: 'amount', title: '订单金额', width: 140, align: 'right', sort: true, templet: function(d){ return fmtAmount(d.amount); } },
+                { field: 'ship_date', title: '发货日期', width: 180, align: 'left' },
+                { field: 'created_at', title: '创建时间', width: 180, align: 'left', sort: true }
+            ]],
+            response: { statusCode: 200 },
+            parseData: function(res) {
+                return { "code": res.code, "msg": res.msg, "count": res.data.total, "data": res.data.list };
+            },
+            done: function(res, curr, count) {
+                $('.fv-photo-badge').off('click').on('click', handlePhotoClick);
+            }
+        });
+
+        // ========= 排序处理 =========
+        table.on('sort(fvTable)', function(obj){
+            var fieldMap = { id: 'id', customer: 'customer', order_no: 'order_no', yunfei: 'yunfei', amount: 'amount', created_at: 'created_at' };
+            var sf = fieldMap[obj.field] || obj.field;
+            var so = obj.type;
+            currentSortField = sf;
+            currentSortOrder = so;
+            tableIns.reload({
+                initSort: obj,
+                where: {
+                    keyword: $('#fvKeyword').val().trim(),
+                    sort_field: sf,
+                    sort_order: so
+                }
+            });
+        });
+
+        // ========= 照片点击查看 =========
+        function handlePhotoClick() {
+            var raw = $(this).data('photos');
+            if (!raw) return;
+            var photos = JSON.parse(decodeURIComponent(raw));
+            var srcList = photos.map(function(p) {
+                return { src: 'https://jh.fsbbr.net/uploads/' + p, alt: p };
+            });
+            layer.photos({
+                photos: { data: srcList },
+                anim: 5
+            });
+        }
+
+        // ========= 搜索 =========
+        function doSearch() {
+            var kw = $('#fvKeyword').val().trim();
+            tableIns.reload({
+                page: { curr: 1 },
+                where: { keyword: kw, sort_field: currentSortField, sort_order: currentSortOrder }
+            });
+        }
+
+        $('#fvBtnSearch').on('click', doSearch);
+        $('#fvKeyword').on('keydown', function(ev) {
+            if (ev.keyCode === 13) doSearch();
+        });
+
+        $('#fvBtnReset').on('click', function() {
+            $('#fvKeyword').val('');
+            currentSortField = null;
+            currentSortOrder = 'desc';
+            tableIns.reload({
+                page: { curr: 1 },
+                where: { keyword: '', sort_field: null, sort_order: 'desc' }
+            });
+        });
+    });
+    </script>
+</body>
+</html>
