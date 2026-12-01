@@ -120,46 +120,48 @@ def main_process():
     # 上传到B2B系统（使用品牌映射版本），只上传当天数据
     start_b2b_upload_with_brand_mapping(today_only=True)
     
-    # ===== CRM产品新建（数据库模式）=====
-    logger.info("\n" + "="*60)
-    logger.info("开始运行CRM产品新建（数据库模式）")
-    logger.info("="*60)
-    crm_results = []
-    try:
-        from app.utils.crm_product.crm_productAdd.database_mode import process_database_mode_api
-        crm_results = process_database_mode_api()
-        logger.info("="*60)
-        logger.info(f"CRM产品新建完成：{len(crm_results)} 条 SUCCESS / EXISTED")
-        logger.info("="*60)
-    except Exception as e:
-        logger.exception(f"CRM产品新建失败")
-
-    # ===== CRM 新建后的映射扩展 + 重试上传 =====
-    if crm_results:
-        logger.info("\n" + "="*60)
-        logger.info("开始映射扩展 + 重试上传")
-        logger.info("="*60)
-        try:
-            from .retry_upload import run_retry_upload_expand
-
-            table_name = 'virtual_inventory'
-            company = 'fsbbr'
-            updated_count, inserted_count = run_retry_upload_expand(
-                crm_results, table_name, company
-            )
-            logger.info(f"映射扩展完成：UPDATE {updated_count} 行, INSERT 复制 {inserted_count} 行")
-
-            # 只要有 SUCCESS/EXISTED 就重跑 B2B（原厂新建成功的行 retry_upload 不扩展，
-            # 但 update_msg 还是"产品数据不存在"，需要第二次 B2B 重传）
-            # 用 only_failed=True 只扫需要重传的行（update_msg LIKE '%产品数据不存在%' OR upload_expand_count > 0）
-            logger.info(f"\n--- 重跑 B2B 上传（only_failed=True，只传需要重传的行）---")
-            start_b2b_upload_with_brand_mapping(today_only=True, only_failed=True)
-            logger.info("重跑 B2B 上传完成")
-
-        except Exception as e:
-            logger.exception("映射扩展 + 重试上传失败")
-    else:
-        logger.info("[重试上传] 无 CRM SUCCESS / EXISTED 结果，跳过映射扩展和重试上传")
+    # ===== CRM产品新建 + 重试上传（暂时注释，等 CRM 新建接口升级为批量后再启用）=====
+    # # ===== CRM产品新建（数据库模式）=====
+    # logger.info("\n" + "="*60)
+    # logger.info("开始运行CRM产品新建（数据库模式）")
+    # logger.info("="*60)
+    # crm_results = []
+    # try:
+    #     from app.utils.crm_product.crm_productAdd.database_mode import process_database_mode_api
+    #     crm_results = process_database_mode_api()
+    #     logger.info("="*60)
+    #     logger.info(f"CRM产品新建完成：{len(crm_results)} 条 SUCCESS / EXISTED")
+    #     logger.info("="*60)
+    # except Exception as e:
+    #     logger.exception(f"CRM产品新建失败")
+    #
+    # # ===== CRM 新建后的映射扩展 + 重试上传 =====
+    # if crm_results:
+    #     logger.info("\n" + "="*60)
+    #     logger.info("开始映射扩展 + 重试上传")
+    #     logger.info("="*60)
+    #     try:
+    #         from .retry_upload import run_retry_upload_expand
+    #
+    #         table_name = 'virtual_inventory'
+    #         company = 'fsbbr'
+    #         updated_count, inserted_count = run_retry_upload_expand(
+    #             crm_results, table_name, company
+    #         )
+    #         logger.info(f"映射扩展完成：UPDATE {updated_count} 行, INSERT 复制 {inserted_count} 行")
+    #
+    #         # 只要有 SUCCESS/EXISTED 就重跑 B2B（原厂新建成功的行 retry_upload 不扩展，
+    #         # 但 update_msg 还是"产品数据不存在"，需要第二次 B2B 重传）
+    #         # 用 only_failed=True 只扫需要重传的行（update_msg LIKE '%产品数据不存在%' OR upload_expand_count > 0）
+    #         logger.info(f"\n--- 重跑 B2B 上传（only_failed=True，只传需要重传的行）---")
+    #         start_b2b_upload_with_brand_mapping(today_only=True, only_failed=True)
+    #         logger.info("重跑 B2B 上传完成")
+    #
+    #     except Exception as e:
+    #         logger.exception("映射扩展 + 重试上传失败")
+    # else:
+    #     logger.info("[重试上传] 无 CRM SUCCESS / EXISTED 结果，跳过映射扩展和重试上传")
+    logger.info("[已注释] CRM产品新建 + 重试上传（等 CRM 新建接口升级为批量后再启用）")
 
     # ===== 保存当日统计数据到日志 =====
     logger.info("\n" + "="*60)
