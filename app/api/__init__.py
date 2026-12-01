@@ -101,9 +101,17 @@ api_bp.register_blueprint(picking_shipping_bp)
 from .visit import visit_bp
 api_bp.register_blueprint(visit_bp)
 
+# 注册运费查看 API
+from . import freight_view_api
+api_bp.register_blueprint(freight_view_api.freight_view_bp)
+
 
 # 注册 CRM 零件品牌别名 API
 from . import pp_alias_api
+
+# 注册供应商库存数据接口（简单版）
+from .supplier_inventory_api import api_bp as _supplier_inv_bp
+# supplier_inventory_api 直接在 api_bp 下注册路由，无需额外 register_blueprint
 
 
 
