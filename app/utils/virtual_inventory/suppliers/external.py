@@ -19,6 +19,13 @@ from app.utils.logger_config import get_task_logger
 logger = get_task_logger('virtual_inventory')
 
 
+def _nan_to_none(val):
+    """将 float('nan') 转为 None，其他值原样返回"""
+    if isinstance(val, float) and pd.isna(val):
+        return None
+    return val
+
+
 def _save_jiapei_raw_data(records):
     """将原始 JSON 记录保存到 jiapei_data 表"""
     db_manager = get_db_connection()
@@ -78,21 +85,15 @@ def ggg2():
 
             # 保存原始记录到 jiapei_data
             for record in file_data:
-                price = record.get('价格', None)
-                stock = record.get('库存', None)
-                if pd.isna(price):
-                    price = None
-                if pd.isna(stock):
-                    stock = None
                 raw_records.append((
-                    record.get('供应商名称', ''),
-                    record.get('原厂oe码', ''),
-                    record.get('品牌', ''),
-                    price,
-                    record.get('失效时间', None),
-                    record.get('仓库名称', ''),
-                    stock,
-                    record.get('备注', ''),
+                    _nan_to_none(record.get('供应商名称', '')),
+                    _nan_to_none(record.get('原厂oe码', '')),
+                    _nan_to_none(record.get('品牌', '')),
+                    _nan_to_none(record.get('价格', None)),
+                    _nan_to_none(record.get('失效时间', None)),
+                    _nan_to_none(record.get('仓库名称', '')),
+                    _nan_to_none(record.get('库存', None)),
+                    _nan_to_none(record.get('备注', '')),
                     file['filename'],
                     fetch_time,
                 ))
