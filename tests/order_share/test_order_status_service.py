@@ -30,6 +30,7 @@ if PROJECT_ROOT not in sys.path:
 
 from app.services.order_share_service.order_status_service import (
     get_order_status_view,
+    _split_photos_by_suffix,
     STATUS_ORDERED,
     STATUS_PICKED,
     STATUS_SHIPPED,
@@ -220,17 +221,121 @@ def test_advance_picked_to_shipped(mock_wms, mock_dao, mock_spider_cls, mock_pho
 
 @patch("app.services.order_share_service.order_status_service.resolve_handler_phone")
 @patch("app.services.order_share_service.order_status_service.order_share_dao")
-def test_shipped_cache_direct_return(mock_dao, mock_phone):
-    """缓存已出库 => 直接返回，不调任何接口"""
+@patch("app.services.order_share_service.order_status_service._fetch_wms_info")
+def test_shipped_cache_direct_return(mock_wms, mock_dao, mock_phone):
+    """缓存已出库 + photos 没变 => 直接返回缓存（不触发 upsert）"""
     cached = _make_record("DD006", STATUS_SHIPPED, orders_id=1006, delivery_id=2006,
                           jhdate=datetime(2026, 9, 3, 10, 0, 0),
                           ship_date=datetime(2026, 9, 3, 12, 0, 0),
                           order_mobile="13800138000")
+    cached["photos"] = "a_wuliu.png"
     mock_dao.get_by_orders_no.return_value = cached
+    mock_wms.return_value = ("2026-09-03 12:00:00", "a_wuliu.png")  # photos 相同
 
     result = get_order_status_view("DD006")
-    check("缓存已出库-直接返回：状态正确", result["status"] == STATUS_SHIPPED)
-    check("缓存已出库-直接返回：电话存在", result["order_mobile"] == "13800138000")
+    check("缓存已出库-photos没变：状态正确", result["status"] == STATUS_SHIPPED)
+    check("缓存已出库-photos没变：电话存在", result["order_mobile"] == "13800138000")
+    check("缓存已出库-photos没变：yanhuo 为空", result["yanhuo_photo_urls"] == [])
+    check("缓存已出库-photos没变：wuliu 有值", len(result["wuliu_photo_urls"]) == 1)
+    check("缓存已出库-photos没变：不触发 upsert", not mock_dao.upsert.called)
+
+
+@patch("app.services.order_share_service.order_status_service.resolve_handler_phone")
+@patch("app.services.order_share_service.order_status_service.order_share_dao")
+@patch("app.services.order_share_service.order_status_service._fetch_wms_info")
+def test_shipped_cache_photos_updated(mock_wms, mock_dao, mock_phone):
+    """缓存已出库 + photos 补传 => upsert 刷新缓存"""
+    cached = _make_record("DD007", STATUS_SHIPPED, orders_id=1007, delivery_id=2007,
+                          jhdate=datetime(2026, 9, 3, 10, 0, 0),
+                          ship_date=datetime(2026, 9, 3, 12, 0, 0),
+                          order_mobile="13800138000")
+    cached["photos"] = "a_wuliu.png"  # 旧缓存只有物流
+    mock_dao.get_by_orders_no.return_value = cached
+
+    # WMS 端补传了验货照片 + 新物流照片
+    new_photos = "a_wuliu.png,b_yanhuo.png,c_wuliu.png"
+    mock_wms.return_value = ("2026-09-03 12:00:00", new_photos)
+
+    saved = dict(cached)
+    saved["photos"] = new_photos
+    mock_dao.upsert.return_value = saved
+
+    result = get_order_status_view("DD007")
+    check("缓存已出库-photos补传：触发了 upsert", mock_dao.upsert.called)
+    check("缓存已出库-photos补传：验货照片被拆分出来", len(result["yanhuo_photo_urls"]) == 1)
+    check("缓存已出库-photos补传：物流照片包含旧+新", len(result["wuliu_photo_urls"]) == 2)
+
+
+@patch("app.services.order_share_service.order_status_service.resolve_handler_phone")
+@patch("app.services.order_share_service.order_status_service.order_share_dao")
+@patch("app.services.order_share_service.order_status_service._fetch_wms_info")
+def test_shipped_cache_no_orders_id(mock_wms, mock_dao, mock_phone):
+    """缓存已出库 + 无 orders_id => 跳过 photos 检查，直接返回"""
+    cached = _make_record("DD008", STATUS_SHIPPED, orders_id=None, delivery_id=None,
+                          jhdate=None, ship_date=datetime(2026, 9, 3, 12, 0, 0),
+                          order_mobile="13800138000")
+    cached["photos"] = None
+    mock_dao.get_by_orders_no.return_value = cached
+
+    result = get_order_status_view("DD008")
+    check("已出库-无orders_id：不调 _fetch_wms_info", not mock_wms.called)
+    check("已出库-无orders_id：不触发 upsert", not mock_dao.upsert.called)
+    check("已出库-无orders_id：状态正确", result["status"] == STATUS_SHIPPED)
+
+
+# ---------- photos 后缀拆分独立测试 ----------
+
+def test_split_photos_none():
+    """photos 为空 => 两个空列表"""
+    yanhuo, wuliu = _split_photos_by_suffix(None)
+    check("photos=None: yanhuo 为空", yanhuo == [])
+    check("photos=None: wuliu 为空", wuliu == [])
+
+    yanhuo, wuliu = _split_photos_by_suffix("")
+    check("photos='': yanhuo 为空", yanhuo == [])
+    check("photos='': wuliu 为空", wuliu == [])
+
+
+def test_split_photos_mixed():
+    """混合后缀：正确分到两组"""
+    raw = "544f3528_yanhuo.png,e6e0ab78_yanhuo.png,0d0cfee8_wuliu.png,5a002c62_wuliu.png"
+    yanhuo, wuliu = _split_photos_by_suffix(raw)
+    check("混合：验货照片数量", len(yanhuo) == 2)
+    check("混合：物流照片数量", len(wuliu) == 2)
+    check("混合：验货后缀正确", all("_yanhuo." in f for f in yanhuo))
+    check("混合：物流后缀正确", all("_wuliu." in f for f in wuliu))
+
+
+def test_split_photos_case_insensitive():
+    """后缀大小写不敏感"""
+    raw = "aaa_YANHUO.PNG,bbb_Wuliu.Jpg"
+    yanhuo, wuliu = _split_photos_by_suffix(raw)
+    check("大小写：验货识别为 yanhuo", len(yanhuo) == 1)
+    check("大小写：物流识别为 wuliu", len(wuliu) == 1)
+
+
+def test_split_photos_fallback_to_wuliu():
+    """无后缀的老数据 => 兜底归入物流"""
+    raw = "old_photo.png,another_old.jpg"
+    yanhuo, wuliu = _split_photos_by_suffix(raw)
+    check("无后缀：验货为空", yanhuo == [])
+    check("无后缀：兜底到物流", len(wuliu) == 2)
+
+
+def test_split_photos_only_yanhuo():
+    """只有验货照片"""
+    raw = "a_yanhuo.png,b_yanhuo.jpg"
+    yanhuo, wuliu = _split_photos_by_suffix(raw)
+    check("只有验货：验货数量", len(yanhuo) == 2)
+    check("只有验货：物流为空", wuliu == [])
+
+
+def test_split_photos_only_wuliu():
+    """只有物流照片"""
+    raw = "a_wuliu.png,b_wuliu.jpg"
+    yanhuo, wuliu = _split_photos_by_suffix(raw)
+    check("只有物流：验货为空", yanhuo == [])
+    check("只有物流：物流数量", len(wuliu) == 2)
 
 
 if __name__ == "__main__":
@@ -240,6 +345,14 @@ if __name__ == "__main__":
     test_advance_ordered_to_shipped()
     test_advance_picked_to_shipped()
     test_shipped_cache_direct_return()
+    test_shipped_cache_photos_updated()
+    test_shipped_cache_no_orders_id()
+    test_split_photos_none()
+    test_split_photos_mixed()
+    test_split_photos_case_insensitive()
+    test_split_photos_fallback_to_wuliu()
+    test_split_photos_only_yanhuo()
+    test_split_photos_only_wuliu()
     print("=" * 40)
     print(f"测试结果：通过 {PASS} 项，失败 {FAIL} 项")
     sys.exit(1 if FAIL else 0)

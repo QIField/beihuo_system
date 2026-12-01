@@ -62,9 +62,28 @@ def get_order_status_view(orders_no, crm_spider=None, refresh=False):
     try:
         cached = order_share_dao.get_by_orders_no(orders_no)
 
-        # 已出库：直接返回，无需再查
+        # 已出库：ship_date 不再推进，但 photos 可能补传 → 每次查一次 wms_orders 对比
         if cached and cached.get("status") == STATUS_SHIPPED:
-            logger.info("[订单分享] %s 命中已出库缓存", orders_no)
+            if cached.get("orders_id"):
+                _, new_photos = _fetch_wms_info(cached["orders_id"])
+                if new_photos != cached.get("photos"):
+                    logger.info("[订单分享] %s 已出库但 photos 有更新，刷新缓存", orders_no)
+                    cached = order_share_dao.upsert({
+                        "orders_id": cached["orders_id"],
+                        "orders_no": cached["orders_no"],
+                        "handler": cached.get("handler"),
+                        "order_mobile": cached.get("order_mobile"),
+                        "create_date": cached["create_date"],
+                        "delivery_id": cached.get("delivery_id"),
+                        "jhdate": cached.get("jhdate"),
+                        "ship_date": cached.get("ship_date"),
+                        "photos": new_photos,
+                        "status": STATUS_SHIPPED,
+                    })
+                else:
+                    logger.info("[订单分享] %s 命中已出库缓存（photos 无变化）", orders_no)
+            else:
+                logger.info("[订单分享] %s 命中已出库缓存（无 orders_id，跳过照片检查）", orders_no)
             return _build_view(cached)
 
         # 旧缓存可能缺少 handler（字段新增前生成），先补全
@@ -335,6 +354,7 @@ def _build_view(record):
     # 缓存中未写入时，按经手人实时解析；匹配失败保持为空，字段仍返回
     if not order_mobile and handler:
         order_mobile = resolve_handler_phone(handler)
+    yanhuo_files, wuliu_files = _split_photos_by_suffix(getter("photos"))
     return {
         "orders_id": getter("orders_id"),
         "orders_no": getter("orders_no"),
@@ -345,15 +365,44 @@ def _build_view(record):
         "create_date": _format_timestamp(getter("create_date")),
         "jhdate": _format_datetime(getter("jhdate")),
         "ship_date": _format_datetime(getter("ship_date")),
-        "photo_urls": _build_photo_urls(getter("photos")),
+        "yanhuo_photo_urls": _build_photo_urls(yanhuo_files),
+        "wuliu_photo_urls": _build_photo_urls(wuliu_files),
     }
 
 
-def _build_photo_urls(photos_raw):
-    """把 wms_orders.photos 逗号分隔文件名转成完整 URL 列表"""
+def _split_photos_by_suffix(photos_raw):
+    """
+    根据文件名后缀把 photos 拆分为验货 / 物流两组。
+
+    规则：
+        _yanhuo.* → 验货照片
+        _wuliu.*  → 物流照片
+        其他      → 归入物流（兜底，老数据可能没有后缀标识）
+
+    :param photos_raw: wms_orders.photos 原始逗号分隔字符串
+    :return: (yanhuo_filenames, wuliu_filenames) 两个 list
+    """
+    yanhuo = []
+    wuliu = []
     if not photos_raw:
-        return []
+        return yanhuo, wuliu
+
     filenames = [name.strip() for name in str(photos_raw).split(",") if name.strip()]
+    for name in filenames:
+        lower = name.lower()
+        if "_yanhuo." in lower:
+            yanhuo.append(name)
+        elif "_wuliu." in lower:
+            wuliu.append(name)
+        else:
+            # 无后缀标识的老数据，兜底归到物流
+            wuliu.append(name)
+
+    return yanhuo, wuliu
+
+
+def _build_photo_urls(filenames):
+    """把文件名列表转成完整 URL 列表"""
     return [f"{_PHOTO_BASE_URL}{name}" for name in filenames]
 
 

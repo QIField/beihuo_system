@@ -227,14 +227,28 @@
             </div>
         </div>
 
-        <!-- 发货照片 -->
-        {% if order.photo_urls %}
+        <!-- 验货照片 -->
+        {% if order.yanhuo_photo_urls %}
         <div class="photos-card">
-            <div class="photos-title">发货照片</div>
+            <div class="photos-title">验货照片</div>
             <div class="photo-grid">
-                {% for url in order.photo_urls %}
+                {% for url in order.yanhuo_photo_urls %}
                 <div class="photo-item">
-                    <img src="{{ url }}" alt="发货照片" referrerpolicy="no-referrer" onerror="this.style.display='none'">
+                    <img src="{{ url }}" alt="验货照片" referrerpolicy="no-referrer" onerror="this.style.display='none'">
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 物流照片 -->
+        {% if order.wuliu_photo_urls %}
+        <div class="photos-card">
+            <div class="photos-title">物流照片</div>
+            <div class="photo-grid">
+                {% for url in order.wuliu_photo_urls %}
+                <div class="photo-item">
+                    <img src="{{ url }}" alt="物流照片" referrerpolicy="no-referrer" onerror="this.style.display='none'">
                 </div>
                 {% endfor %}
             </div>
