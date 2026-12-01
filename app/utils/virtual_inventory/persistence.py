@@ -313,3 +313,21 @@ def save_changsheng_raw_data(df):
         # 失败不抛出，不影响主流程
     finally:
         db_manager.close()
+
+
+def cleanup_changsheng_raw_inventory(keep_days: int = 5):
+    """
+    清理 changsheng_raw_inventory 表，仅保留最近 keep_days 天的数据
+
+    Args:
+        keep_days: 保留天数，默认 5 天
+    """
+    db_manager = get_db_connection()
+    try:
+        sql = f"DELETE FROM changsheng_raw_inventory WHERE fetch_time < DATE_SUB(NOW(), INTERVAL {keep_days} DAY)"
+        affected = db_manager.execute_update(sql)
+        logger.info(f"[changsheng_raw_inventory] 清理完成，删除 {affected} 条（保留最近 {keep_days} 天）")
+    except Exception:
+        logger.exception("[changsheng_raw_inventory] 清理失败")
+    finally:
+        db_manager.close()

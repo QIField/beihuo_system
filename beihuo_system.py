@@ -4461,6 +4461,10 @@ def init_background_tasks():
         from app.core.task_manager import init_ks_quote_count_task
         init_ks_quote_count_task()
 
+        # 初始化昌盛原始库存表清理任务（每天凌晨 03:00，保留最近 5 天）
+        from app.core.task_manager import init_changsheng_raw_cleanup_task
+        init_changsheng_raw_cleanup_task()
+
 
 
         print("[系统] 定时任务已启动")

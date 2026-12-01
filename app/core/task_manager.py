@@ -319,3 +319,28 @@ def init_ks_inquiry_monitor_task():
         logger.error(f"[询价单监控] 失败: {e}")
 
 
+def init_changsheng_raw_cleanup_task():
+    """初始化昌盛原始库存表清理任务（每天凌晨 03:00，保留最近 5 天）"""
+    import os
+
+    if os.environ.get('AUTO_START_CHANGSHENG_CLEANUP', 'true').lower() == 'false':
+        print("[昌盛原始库存清理] 已禁用")
+        return
+
+    try:
+        from app.utils.virtual_inventory.persistence import cleanup_changsheng_raw_inventory
+
+        task_manager.schedule(
+            cleanup_changsheng_raw_inventory,
+            'cron',
+            'changsheng_raw_inventory_cleanup',
+            hour=3,
+            minute=0,
+            replace_existing=True
+        )
+        print("[昌盛原始库存清理] 定时任务已注册（每天 03:00，保留最近 5 天）")
+
+    except Exception as e:
+        logger.error(f"[昌盛原始库存清理] 失败: {e}")
+
+
