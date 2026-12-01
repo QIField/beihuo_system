@@ -13,6 +13,7 @@ from config import create_crm_session
 from .crm_processor import process_single_oe, ProcessStatus, _format_result_message
 from .db_manager import get_db_connection, load_data_from_mysql
 from .excel_data_loader import load_alias_data, load_product_data
+from app.services.oe_match_service.matcher import batch_match_oe_children as _batch_match_oe_children
 
 
 def init_crmapp_created_products_table(db_manager):
@@ -210,33 +211,57 @@ def process_database_mode_api(supplier_name=None):
                 'oe_number': oe_number,
                 'brand': brand,
                 'supplier_name': row.get('supplier_name', ''),
-                'mode': 'database'
+                'mode': 'database',
+                # === retry_upload 需要的原始行信息 ===
+                'source_id': row.get('id'),
+                'source_price': row.get('price', 0.0),
+                'source_supplier': row.get('supplier_name', ''),
             })
 
         print(f"跳过已存在的 {skipped_count} 个产品，实际待处理 {len(items)} 个产品")
 
         if not items:
             print("没有新产品需要处理")
-            return True
+            return []
 
         total = len(items)
+
+        # ── 先批量预查询所有 OE 的存在性缓存（一次 SQL 搞定）──
+        COMPANY = 'fsbbr'
+        oe_list = list({item['oe_number'] for item in items})
+        oe_children_cache = _batch_match_oe_children(COMPANY, oe_list)
+        print(f"[批量] 预查询 {len(oe_list)} 个 OE，命中 {len(oe_children_cache)} 个")
+
+        # ── 收集 SUCCESS / EXISTED 的 ProcessResult（重试上传用）──
+        success_results = []
+
         for idx, item in enumerate(items, 1):
             oe_number = item['oe_number']
             brand = item['brand']
             supplier_name = item.get('supplier_name', '')
 
             try:
-                # 传 company 走 DB 路径查存在性（已验证与 CRM POST numberlist 口径 16/16 对齐），
-                # 比原 GET number 更准（补替换号命中）、更快（零 HTTP 开销）
-                result = process_single_oe(item, product_df, alias_df, db_manager=db_manager, session=session, company='fsbbr')
+                # 传 oe_children_cache 走预查询结果，不再单独查 SQL
+                result = process_single_oe(
+                    item, product_df, alias_df,
+                    db_manager=db_manager, session=session,
+                    company=COMPANY, oe_children_cache=oe_children_cache,
+                )
                 record_create_result(db_manager, oe_number, brand, supplier_name, result)
+
+                # 把原始行的 id/price/supplier 挂到 result 上，上层 retry_upload 用
+                if result.status in (ProcessStatus.SUCCESS, ProcessStatus.EXISTED):
+                    result.source_id = item.get('source_id')
+                    result.source_price = item.get('source_price', 0.0)
+                    result.source_supplier = item.get('source_supplier', '')
+                    success_results.append(result)
             except Exception as e:
                 print(f"[失败] {oe_number}: 处理异常: {e}")
 
             if idx % 10 == 0 or idx == total:
                 print(f"进度: {idx}/{total}")
 
-        print(f"\n处理完成: {total} 条")
+        print(f"\n处理完成: {total} 条，成功/已存在 {len(success_results)} 条")
 
         batch_update_status(db_manager)
 
@@ -244,4 +269,4 @@ def process_database_mode_api(supplier_name=None):
         db_manager.close()
         print("数据库连接已关闭")
 
-    return True
+    return success_results

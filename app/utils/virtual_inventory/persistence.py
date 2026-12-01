@@ -150,7 +150,11 @@ def save_to_company_tables(df, is_wantuo=False, is_changsheng=False, is_changshe
                     row['库存'],
                     row['备注'],
                     fetch_time,
-                    upload_supplier_name
+                    upload_supplier_name,
+                    # === 新增字段：抓取时还没上传，全部留空，后续由 upload.py 或 retry_upload 回写 ===
+                    None,    # upload_oe
+                    None,    # upload_brand
+                    0,       # upload_expand_count
                 ))
 
             # 批量插入
@@ -158,8 +162,13 @@ def save_to_company_tables(df, is_wantuo=False, is_changsheng=False, is_changshe
             for i in range(0, len(processed_data), batch_size):
                 batch = processed_data[i:i + batch_size]
                 sql = f"""
-                    INSERT INTO {table_name} (supplier_name, oe_code, brand, price, original_price, expiry_date, warehouse, stock, remark, fetch_time, upload_supplier_name)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO {table_name} (
+                        supplier_name, oe_code, brand, price, original_price,
+                        expiry_date, warehouse, stock, remark, fetch_time,
+                        upload_supplier_name,
+                        upload_oe, upload_brand, upload_expand_count
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """
                 db_manager.execute_many(sql, batch)
                 logger.info(f"[{company}] 已保存 {min(i + batch_size, len(processed_data))} / {len(processed_data)} 条")

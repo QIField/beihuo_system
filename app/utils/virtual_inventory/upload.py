@@ -223,6 +223,17 @@ def _batch_save(records, original_rows, brand_mapping_info, reverse_brand_mappin
                 # 收集所有需要更新的数据
                 update_data = []
                 original_group = original_row_groups[i]
+
+                # 预构建 record_id → 实际上传 (upload_oe, upload_brand) 的映射
+                # 从 original_df 拿覆盖后的 oe_code / brand（B2B 实际收的值）
+                try:
+                    id_to_upload = dict(zip(
+                        original_df['id'].tolist(),
+                        list(zip(original_df['oe_code'].tolist(), original_df['brand'].tolist()))
+                    ))
+                except Exception:
+                    id_to_upload = {}
+
                 for j, result_item in enumerate(all_results):
                     if j < len(original_group):
                         # 获取原始记录的ID
@@ -262,17 +273,25 @@ def _batch_save(records, original_rows, brand_mapping_info, reverse_brand_mappin
                                 mapped_brand = brand_mapping_info[record_id]
                                 update_msg = f"update，使用{mapped_brand}上传"
 
-                        update_data.append((update_msg, get_update_status(update_msg), record_id))
+                        # 实际上传 OE / 品牌（从 original_df 拿覆盖后的值）
+                        upload_oe_val, upload_brand_val = id_to_upload.get(record_id, ('', ''))
 
-                # 批量更新数据库
+                        update_data.append((
+                            update_msg, get_update_status(update_msg),
+                            upload_oe_val, upload_brand_val,
+                            record_id
+                        ))
+
+                # 批量更新数据库（新增 upload_oe / upload_brand 回写）
                 if update_data:
                     update_sql = f"""
                         UPDATE {table_name}
-                        SET update_msg = %s, update_status = %s
+                        SET update_msg = %s, update_status = %s,
+                            upload_oe = %s, upload_brand = %s
                         WHERE id = %s
                     """
                     db_manager.execute_many(update_sql, update_data)
-                    logger.info(f"[{company}] 已更新 {len(update_data)} 条记录到 {table_name}")
+                    logger.info(f"[{company}] 已更新 {len(update_data)} 条记录到 {table_name}（含 upload_oe / upload_brand）")
 
         except Exception as e:
             logger.exception(f"[{company}] 更新数据库时出错")
@@ -282,11 +301,13 @@ def _batch_save(records, original_rows, brand_mapping_info, reverse_brand_mappin
     return result
 
 
-def start_b2b_upload_with_brand_mapping(today_only=False, companies=None):
+def start_b2b_upload_with_brand_mapping(today_only=False, companies=None, only_failed=False):
     """
     上传数据到B2B系统，包含品牌映射和价格处理逻辑（优化版）
     today_only: 是否只上传今天的数据
     companies: 要推送的公司列表，默认全部
+    only_failed: True 时只扫 update_msg LIKE '%产品数据不存在%' OR upload_expand_count > 0 的行
+                 用于 CRM 新建后的第二次重试上传，避免重复传已成功的行
     """
     start_time = time.time()
     result = None  # 兼容函数末尾 return result：即使所有公司都跳过也不会抛 NameError
@@ -353,6 +374,11 @@ def start_b2b_upload_with_brand_mapping(today_only=False, companies=None):
         # ========== 游标分页处理（按 id 升序逐页拉取并上传，避免一次性把全表数据装入内存导致 OOM） ==========
         PAGE_SIZE = 5000  # 单页拉取行数，过小会增加 SQL 次数，过大会失去内存优化效果
 
+        # 构建 where 条件（only_failed 时只扫需要重传的行）
+        extra_where = ""
+        if only_failed:
+            extra_where = " AND (update_msg LIKE '%产品数据不存在%' OR upload_expand_count > 0)"
+
         # 1) 先查 id 范围 + 总数（一次轻量 SQL），锁定上界，避免上传期间漏读未来插入
         db_manager = get_db_connection()
         try:
@@ -361,12 +387,20 @@ def start_b2b_upload_with_brand_mapping(today_only=False, companies=None):
                     SELECT MIN(id) AS min_id, MAX(id) AS max_id, COUNT(*) AS cnt
                     FROM {table_name}
                     WHERE DATE(fetch_time) = CURDATE()
+                    {extra_where}
                 """
             else:
-                range_sql = f"""
-                    SELECT MIN(id) AS min_id, MAX(id) AS max_id, COUNT(*) AS cnt
-                    FROM {table_name}
-                """
+                if only_failed:
+                    range_sql = f"""
+                        SELECT MIN(id) AS min_id, MAX(id) AS max_id, COUNT(*) AS cnt
+                        FROM {table_name}
+                        WHERE update_msg LIKE '%产品数据不存在%' OR upload_expand_count > 0
+                    """
+                else:
+                    range_sql = f"""
+                        SELECT MIN(id) AS min_id, MAX(id) AS max_id, COUNT(*) AS cnt
+                        FROM {table_name}
+                    """
             range_rows = db_manager.execute_query(range_sql)
         except Exception as e:
             logger.exception(f"[{company}] 查询 id 范围失败")
@@ -406,19 +440,23 @@ def start_b2b_upload_with_brand_mapping(today_only=False, companies=None):
                 if today_only:
                     page_sql = f"""
                         SELECT id, supplier_name, oe_code, brand, price, expiry_date,
-                               warehouse, stock, remark, update_msg, upload_supplier_name
+                               warehouse, stock, remark, update_msg, upload_supplier_name,
+                               upload_oe, upload_brand
                         FROM {table_name}
                         WHERE id > %s AND id <= %s
                           AND DATE(fetch_time) = CURDATE()
+                          {extra_where}
                         ORDER BY id ASC
                         LIMIT %s
                     """
                 else:
                     page_sql = f"""
                         SELECT id, supplier_name, oe_code, brand, price, expiry_date,
-                               warehouse, stock, remark, update_msg, upload_supplier_name
+                               warehouse, stock, remark, update_msg, upload_supplier_name,
+                               upload_oe, upload_brand
                         FROM {table_name}
                         WHERE id > %s AND id <= %s
+                          {extra_where}
                         ORDER BY id ASC
                         LIMIT %s
                     """
@@ -473,7 +511,12 @@ def start_b2b_upload_with_brand_mapping(today_only=False, companies=None):
 
                 # 构建 DataFrame
                 df = pd.DataFrame(rows, columns=['id', 'supplier_name', 'oe_code', 'brand', 'price', 'expiry_date',
-                                                 'warehouse', 'stock', 'remark', 'update_msg', 'upload_supplier_name'])
+                                                 'warehouse', 'stock', 'remark', 'update_msg', 'upload_supplier_name',
+                                                 'upload_oe', 'upload_brand'])
+
+                # upload_oe 有值（重试上传扩展行）→ 用 upload_oe 覆盖原始 oe_code
+                df['oe_code'] = df['upload_oe'].fillna(df['oe_code'])
+                df['brand'] = df['upload_brand'].fillna(df['brand'])
 
                 # 记录原始品牌（用于判断是否使用了别名）
                 original_brand_series = df['brand'].copy()

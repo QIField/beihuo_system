@@ -223,8 +223,8 @@ def clear_all_tables():
         db_manager.close()
 
 
-def delete_old_data():
-    """删除50天前的数据（所有公司汇总表）"""
+def delete_old_data(days=5):
+    """删除指定天数前的数据（所有公司汇总表）"""
     db_manager = get_db_connection()
     try:
         tables = [
@@ -238,9 +238,9 @@ def delete_old_data():
         for table in tables:
             delete_sql = f"""
                 DELETE FROM {table}
-                WHERE fetch_time < DATE_SUB(NOW(), INTERVAL 50 DAY)
+                WHERE fetch_time < DATE_SUB(NOW(), INTERVAL %s DAY)
             """
-            deleted_count = db_manager.execute_update(delete_sql)
-            logger.info(f"[{table}] 已删除 {deleted_count} 条50天前的数据")
+            deleted_count = db_manager.execute_update(delete_sql, (days,))
+            logger.info(f"[{table}] 已删除 {deleted_count} 条{days}天前的数据")
     finally:
         db_manager.close()

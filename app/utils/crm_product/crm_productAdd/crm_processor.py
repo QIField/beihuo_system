@@ -17,7 +17,10 @@ from .crm_updateView import update_brand_code, update_brand_code_by_oe
 from .excel_data_loader import find_brand_by_alias
 from .models import ProcessResult, ProcessStatus
 
-from app.services.oe_match_service.matcher import match_oe_children as _match_oe_children
+from app.services.oe_match_service.matcher import (
+    match_oe_children as _match_oe_children,
+    batch_match_oe_children as _batch_match_oe_children,
+)
 
 
 CRM_BRAND_INDEX_URL = 'https://crm.gzbbr.com/api/Product.Brand/index'
@@ -218,7 +221,7 @@ def _add_product(session, oe_number: str, brand_id: str, product_name: str, oe_i
     return _retry_request(lambda: add_product(product_data, session), 'crmProductAdd')
 
 
-def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session=None, use_brand_alias: bool = True, company: Optional[str] = None) -> ProcessResult:
+def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session=None, use_brand_alias: bool = True, company: Optional[str] = None, oe_children_cache: Optional[Dict[str, list]] = None) -> ProcessResult:
     """
     处理单个 OE 号码（核心逻辑）
 
@@ -232,6 +235,8 @@ def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session
         company: 门店代码，必填。用于 DB 路径查存在性（crmapp_compare_summary），
                  口径已验证 16/16 OE 与 CRM POST numberlist 全字段对齐，
                  比原 GET number 实现更准（补替换号命中）、更快（零 HTTP）。
+        oe_children_cache: 批量预查询缓存 {oe: [(number, brand_name, product_id, brand_code), ...]}
+                            有值时直接取缓存，不再单独查 SQL；None 时回退到单条查询。
 
     Returns:
         ProcessResult
@@ -249,10 +254,23 @@ def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session
         _save_result(db_manager, oe_number, brand, result)
         return result
 
-    # 步骤 1.5: 前置存在性校验 —— 统一走 DB 路径（无 HTTP 开销、不漏替换号）
-    product_items = _query_product_list_from_db(company, oe_number)
+    # 步骤 1.5: 前置存在性校验 —— 优先用批量缓存，无缓存则单条查询
+    if oe_children_cache is not None:
+        product_items = oe_children_cache.get(oe_number, [])
+    else:
+        product_items = _query_product_list_from_db(company, oe_number)
     if _is_product_existed_in_crm(oe_number, brand, product_items):
-        result = ProcessResult(oe_number, ProcessStatus.EXISTED, brand=brand, message='OE和品牌已存在于CRM中')
+        # 取第一个命中的条目（非原厂可能命中多个替换号，全量映射在上层 retry_upload 模块处理）
+        matched = _find_existed_child(oe_number, brand, product_items)
+        upload_oe = matched[0] if matched else oe_number
+        upload_brand = matched[1] if matched else brand
+        result = ProcessResult(
+            oe_number, ProcessStatus.EXISTED, brand=brand,
+            message='OE和品牌已存在于CRM中',
+            upload_oe=upload_oe,
+            upload_brand=upload_brand,
+            matched_replace_number=upload_oe,
+        )
         _save_result(db_manager, oe_number, brand, result)
         return result
 
@@ -295,12 +313,24 @@ def process_single_oe(item: dict, product_df, alias_df, db_manager=None, session
 
     # 步骤 5: 处理响应结果
     if status == 200:
-        result = ProcessResult(oe_number, ProcessStatus.SUCCESS, brand=brand, product_id=str(product_id), message=msg)
+        result = ProcessResult(
+            oe_number, ProcessStatus.SUCCESS, brand=brand,
+            product_id=str(product_id), message=msg,
+            upload_oe=oe_number, upload_brand=brand,
+        )
     elif status == 201:
         if '该物料已关联当前组织' in msg:
-            result = ProcessResult(oe_number, ProcessStatus.EXISTED, brand=brand, product_id=str(product_id) if product_id else None, message=msg)
+            result = ProcessResult(
+                oe_number, ProcessStatus.EXISTED, brand=brand,
+                product_id=str(product_id) if product_id else None, message=msg,
+                upload_oe=oe_number, upload_brand=brand,
+            )
         else:
-            result = ProcessResult(oe_number, ProcessStatus.SUCCESS, brand=brand, product_id=str(product_id) if product_id else None, message=msg)
+            result = ProcessResult(
+                oe_number, ProcessStatus.SUCCESS, brand=brand,
+                product_id=str(product_id) if product_id else None, message=msg,
+                upload_oe=oe_number, upload_brand=brand,
+            )
     else:
         result = ProcessResult(oe_number, ProcessStatus.FAILED, brand=brand, message=msg)
         _save_result(db_manager, oe_number, brand, result)
@@ -335,6 +365,11 @@ def process_items(items: List[dict], product_df, alias_df, session, progress_cal
     """
     assert company, "process_items 必须传 company，用于 DB 路径查存在性"
 
+    # ── 先批量预查询所有 OE 的存在性缓存（一次 SQL 搞定，N 个 OE → ⌈N/200⌉ 次 SQL）──
+    oe_list = list({item['oe_number'] for item in items if item.get('oe_number')})
+    oe_children_cache: Dict[str, list] = _batch_match_oe_children(company, oe_list)
+    print(f"[批量] 预查询 {len(oe_list)} 个 OE，命中 {len(oe_children_cache)} 个")
+
     results = {}
     completed = 0
     total = len(items)
@@ -345,7 +380,13 @@ def process_items(items: List[dict], product_df, alias_df, session, progress_cal
         brand = item['brand']
 
         try:
-            result = process_single_oe(item, product_df, alias_df, session=session, use_brand_alias=use_brand_alias, company=company)
+            result = process_single_oe(
+                item, product_df, alias_df,
+                session=session,
+                use_brand_alias=use_brand_alias,
+                company=company,
+                oe_children_cache=oe_children_cache,
+            )
             results[(oe_number, brand)] = result
         except Exception as e:
             result = ProcessResult(oe_number, ProcessStatus.FAILED, brand=brand, message=f"处理异常: {e}")

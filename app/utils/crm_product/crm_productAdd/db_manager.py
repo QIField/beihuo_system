@@ -154,7 +154,7 @@ def load_data_from_mysql(supplier_name=None):
         # 根据是否指定供应商构建查询
         if supplier_name:
             query = """
-            SELECT oe_code, brand, update_msg, fetch_time, supplier_name 
+            SELECT id, oe_code, brand, price, update_msg, fetch_time, supplier_name 
             FROM virtual_inventory 
             WHERE update_msg IS NOT NULL 
               AND update_msg != '' 
@@ -165,7 +165,7 @@ def load_data_from_mysql(supplier_name=None):
             print(f"从数据库读取到 {len(results)} 条记录（已按时间范围和供应商 '{supplier_name}' 筛选）")
         else:
             query = """
-            SELECT oe_code, brand, update_msg, fetch_time 
+            SELECT id, oe_code, brand, price, update_msg, fetch_time, supplier_name 
             FROM virtual_inventory 
             WHERE update_msg IS NOT NULL 
               AND update_msg != '' 
@@ -178,8 +178,10 @@ def load_data_from_mysql(supplier_name=None):
         for row in results:
             if extract_oe_numbers_from_msg(row['update_msg']):
                 filtered_results.append({
+                    'id': row['id'],
                     'oe_code': row['oe_code'],
                     'brand': row['brand'],
+                    'price': float(row['price']) if row.get('price') is not None else 0.0,
                     'update_msg': row['update_msg'],
                     'fetch_time': row['fetch_time'],
                     'supplier_name': row.get('supplier_name', '')
