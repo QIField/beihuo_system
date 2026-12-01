@@ -12,9 +12,10 @@ from typing import Callable, Optional
 from config import create_crm_session
 from .excel_data_loader import load_product_data, load_alias_data
 from .excel_reader import read_excel_file, filter_sheets_by_mode, build_items
-from .crm_processor import process_items, _query_product_list_from_db, _find_existed_children, _get_brand_info
+from .crm_processor import process_items, _find_existed_children, _get_brand_info
 from .crm_updateView import update_brand_code_if_changed
 from .result_saver import save_multi_sheet_results
+from app.services.oe_match_service.matcher import batch_match_oe_children as _batch_match_oe_children
 
 
 def _load_common_data():
@@ -206,10 +207,14 @@ def check_excel_items_wrapper(file_path: str, mode: str, company: str = 'fsbbr',
                 })
 
         total = len(items)
-        oe_children_cache = {}
         brand_info_cache = {}
         matched_count = 0
         output_items = []
+
+        # ── 批量预查询所有 OE 的存在性（一次搞定，N 个 OE → ⌈N/200⌉ 次 SQL）──
+        all_oes = list({entry['oe'] for entry in items if entry.get('oe')})
+        oe_children_cache = _batch_match_oe_children(company, all_oes)
+        print(f"[批量] 匹配检查预查询 {len(all_oes)} 个 OE，命中 {len(oe_children_cache)} 个")
 
         for idx, entry in enumerate(items, 1):
             # 品牌ID匹配（顺便，同品牌只查一次；与新建流程 _get_brand_id 同规则）
@@ -225,9 +230,7 @@ def check_excel_items_wrapper(file_path: str, mode: str, company: str = 'fsbbr',
                 entry['brand_matched'] = False
 
             oe = entry['oe']
-            if oe not in oe_children_cache:
-                oe_children_cache[oe] = _query_product_list_from_db(company, oe)
-            children = oe_children_cache[oe]
+            children = oe_children_cache.get(oe, [])
 
             existed_children = _find_existed_children(oe, entry['brand'], children) if children else []
             if existed_children:

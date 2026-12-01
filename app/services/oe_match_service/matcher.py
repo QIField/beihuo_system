@@ -76,6 +76,97 @@ def match_oe_product_ids(company: str, oe: str) -> List[str]:
             if str(row.get('product_id') or '').strip()]
 
 
+# ──────────────────────────────────────────────────────────────
+# 批量查询路径（一个 SQL 查多 OE，Python 侧精滤）
+# ──────────────────────────────────────────────────────────────
+
+# 单条 SQL 中最多容纳的 OE 数（超过则分批，避免 REGEXP 过长）
+_BATCH_OE_SIZE = 200
+
+
+def batch_match_oe_children(company: str, oe_list: List[str]) -> Dict[str, List[tuple]]:
+    """
+    批量版本：一次 SQL 查多 OE，返回按 oe 分组的匹配结果
+
+    口径与单条 match_oe_children 完全一致：
+        - 主 OE 全等 → oe IN (...)
+        - 替换号拆分全等 → replace_number REGEXP oe1|oe2|... + Python 精滤
+        - 同 product_id 去重（每个 oe 独立去重）
+
+    Returns:
+        {
+            'OE1': [(number, brand_name, product_id, brand_code), ...],
+            'OE2': [...],
+            ...
+        }
+        无命中的 oe 不会出现在 dict 中（调用方按需 .get(oe, [])）
+    """
+    # 去重 + 去空 + 排序（让同一 oe 出现在同一批）
+    cleaned_oes = sorted({str(oe).strip() for oe in oe_list if str(oe).strip()})
+    if not cleaned_oes:
+        return {}
+
+    # 分批查询，每批最多 _BATCH_OE_SIZE 个 OE
+    conn = get_db_connection()
+    all_rows: List[Dict] = []
+    try:
+        with conn.cursor(pymysql.cursors.DictCursor) as cursor:
+            for batch_start in range(0, len(cleaned_oes), _BATCH_OE_SIZE):
+                batch_oes = cleaned_oes[batch_start:batch_start + _BATCH_OE_SIZE]
+
+                # oe IN (...) —— 主 OE 全等路径
+                in_placeholders = ','.join(['%s'] * len(batch_oes))
+                # replace_number REGEXP —— 替换号路径（escape 特殊字符）
+                escaped_oes = [re.escape(oe) for oe in batch_oes]
+                regex_pattern = '|'.join(escaped_oes)
+
+                sql = (
+                    "SELECT product_id, oe, brand, replace_number, brand_code "
+                    "FROM crmapp_compare_summary "
+                    f"WHERE company = %s "
+                    f"AND (oe IN ({in_placeholders}) OR replace_number REGEXP %s)"
+                )
+                params = [company, *batch_oes, regex_pattern]
+                cursor.execute(sql, params)
+                all_rows.extend(cursor.fetchall())
+    finally:
+        conn.close()
+
+    # Python 精滤 + 按 oe 分组 + product_id 去重
+    result: Dict[str, List[tuple]] = {}
+    seen_by_oe: Dict[str, set] = {}  # {oe: {product_id, ...}}
+
+    for row in all_rows:
+        row_oe = (row.get('oe') or '').strip()
+        row_replace_numbers = split_numbers(row.get('replace_number'))
+        pid = str(row.get('product_id') or '').strip()
+
+        # 找出这个 row 匹配了哪些输入 OE
+        for oe in cleaned_oes:
+            hit = (row_oe == oe) or (oe in row_replace_numbers)
+            if not hit:
+                continue
+
+            # product_id 去重
+            seen = seen_by_oe.setdefault(oe, set())
+            if pid in seen:
+                continue
+            seen.add(pid)
+
+            result.setdefault(oe, []).append((
+                row_oe,
+                str(row.get('brand') or '').strip(),
+                pid,
+                str(row.get('brand_code') or '').strip(),
+            ))
+
+    return result
+
+
+# ──────────────────────────────────────────────────────────────
+# 原单条查询路径（保持不变，向后兼容）
+# ──────────────────────────────────────────────────────────────
+
 def match_oe_children(company: str, oe: str) -> List[tuple]:
     """
     数据库侧：按 oe 匹配 crmapp_compare_summary，返回与 CRM Product.Product/list 同构的元组列表
