@@ -31,6 +31,8 @@ class WmsOrders(BaseModels):
     status = Column(String(255), nullable=True, comment="订单状态")
     # 订单金额
     amount = Column(String(255), nullable=True, comment="订单金额")
+    # 运费金额（线上数据库实际为 VARCHAR，与 amount 保持一致）
+    yunfei = Column(String(255), nullable=True, comment="运费金额")
     # SKU 数量
     sku_count = Column(Float, nullable=True, comment="SKU数量")
     # 总数量
@@ -103,6 +105,7 @@ class WmsOrders(BaseModels):
             "order_date": self.order_date,
             "status": self.status,
             "amount": self.amount,
+            "yunfei": self.yunfei,
             "sku_count": self.sku_count,
             "total_quantity": self.total_quantity,
             "ship_date": self.ship_date,

@@ -20,7 +20,7 @@ class WmsOrders:
     __tablename__ = 'wms_orders'
 
     def __init__(self, id=None, order_id=None, order_no=None, out_no=None, customer=None,
-                 order_date=None, status=None, amount=None, sku_count=None, total_quantity=None,
+                 order_date=None, status=None, amount=None, yunfei=None, sku_count=None, total_quantity=None,
                  ship_date=None, shipper=None, created_at=None, photos=None):
         self.id = id
         self.order_id = order_id
@@ -30,6 +30,7 @@ class WmsOrders:
         self.order_date = order_date
         self.status = status
         self.amount = amount
+        self.yunfei = yunfei
         self.sku_count = sku_count
         self.total_quantity = total_quantity
         self.ship_date = ship_date
@@ -177,6 +178,7 @@ class WmsOrders:
             "order_date": self.order_date,
             "status": self.status,
             "amount": self.amount,
+            "yunfei": self.yunfei,
             "sku_count": self.sku_count,
             "total_quantity": self.total_quantity,
             "ship_date": self.ship_date,
