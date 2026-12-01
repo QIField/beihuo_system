@@ -58,12 +58,17 @@ def freight_view_list_api():
         if sort_order not in ("asc", "desc"):
             sort_order = "desc"
 
+        start_date = request.args.get("start_date", "").strip() or None
+        end_date = request.args.get("end_date", "").strip() or None
+
         data = freight_view_service.get_order_list(
             keyword=keyword,
             page=page,
             limit=limit,
             sort_field=sort_field,
             sort_order=sort_order,
+            start_date=start_date,
+            end_date=end_date,
         )
 
         return jsonify({"code": 200, "msg": "查询成功", "data": data})
@@ -131,3 +136,35 @@ def freight_view_update_api():
         return jsonify({"code": 400, "msg": str(e), "data": None})
     except Exception as e:
         return jsonify({"code": 500, "msg": f"更新运费失败: {str(e)}", "data": None})
+
+
+@freight_view_bp.route("/verify", methods=["POST"])
+@require_authentication()
+def freight_view_verify_api():
+    """
+    运费查看 - 核销订单
+
+    请求体（JSON）：
+      {
+        "id": 123   // 订单主键 ID（必填）
+      }
+
+    返回：
+      {
+        "code": 200,
+        "msg": "核销成功",
+        "data": {...更新后的订单字典}
+      }
+    """
+    try:
+        payload = request.get_json(silent=True) or {}
+        order_id = payload.get("id")
+        if not order_id:
+            return jsonify({"code": 400, "msg": "参数错误：id 必填", "data": None})
+
+        data = freight_view_service.verify_order(order_id)
+        return jsonify({"code": 200, "msg": "核销成功", "data": data})
+    except ValueError as e:
+        return jsonify({"code": 400, "msg": str(e), "data": None})
+    except Exception as e:
+        return jsonify({"code": 500, "msg": f"核销失败: {str(e)}", "data": None})

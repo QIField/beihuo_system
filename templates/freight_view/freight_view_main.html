@@ -10,14 +10,24 @@
         .fv-wrap { background: #fff; border-radius: 4px; padding: 16px 18px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
         .fv-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #f0f0f0; }
         .fv-title { font-size: 18px; font-weight: 600; color: #333; }
-        .fv-search { display: flex; align-items: center; gap: 8px; }
+        .fv-search { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        /* 统一搜索栏输入框 / 按钮高度 */
+        .fv-search .layui-input,
+        .fv-search .layui-btn { height: 34px; line-height: 34px; padding: 0 14px; box-sizing: border-box; font-size: 13px; }
+        .fv-search .layui-btn i { font-size: 14px; margin-right: 4px; vertical-align: middle; }
         .fv-search input { width: 240px; }
+        .fv-date-label { font-size: 13px; color: #666; margin-left: 4px; }
+        .fv-search .fv-date-range { width: 210px; }
         /* 金额等宽字体 */
         .fv-num { font-family: 'Consolas', 'Roboto Mono', monospace; font-variant-numeric: tabular-nums; }
         /* 照片单元格 */
         .fv-photo-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 22px; padding: 0 8px; background: #1E9FFF; color: #fff; border-radius: 3px; font-size: 12px; cursor: pointer; }
         .fv-photo-badge:hover { background: #168add; }
         .fv-photo-empty { color: #ddd; text-align: center; }
+        /* 核销按钮 */
+        .fv-btn-verify { color: #FF5722; cursor: pointer; font-size: 13px; }
+        .fv-btn-verify:hover { text-decoration: underline; }
+        .fv-verified { color: #999; font-size: 13px; cursor: default; }
         /* layui table 对齐修正 */
         .layui-table-view .layui-table th { background-color: #fafbfc; font-weight: 600; color: #333; font-size: 13px; }
         .layui-table-view .layui-table td { font-size: 13px; }
@@ -30,11 +40,13 @@
         <div class="fv-header">
             <span class="fv-title">运费查看</span>
             <div class="fv-search">
+                <span class="fv-date-label">创建日期：</span>
+                <input type="text" id="fvDateRange" class="layui-input fv-date-range" placeholder="近 7 天" readonly>
                 <input type="text" id="fvKeyword" class="layui-input" placeholder="客户名称 / 订单号 搜索" autocomplete="off">
-                <button type="button" class="layui-btn layui-btn-sm" id="fvBtnSearch">
+                <button type="button" class="layui-btn" id="fvBtnSearch">
                     <i class="layui-icon layui-icon-search"></i> 搜索
                 </button>
-                <button type="button" class="layui-btn layui-btn-sm layui-btn-primary" id="fvBtnReset">重置</button>
+                <button type="button" class="layui-btn layui-btn-primary" id="fvBtnReset">重置</button>
             </div>
         </div>
 
@@ -51,9 +63,10 @@
 
     <script src="{{ url_for('static', filename='layui/layui.js') }}"></script>
     <script>
-    layui.use(['table', 'layer', 'form', 'laytpl'], function(){
+    layui.use(['table', 'layer', 'form', 'laytpl', 'laydate'], function(){
         var table = layui.table;
         var layer = layui.layer;
+        var laydate = layui.laydate;
         var $ = layui.$;
 
         // ========= 工具函数 =========
@@ -70,6 +83,65 @@
             return String(photosStr).split(',').map(function(s){ return s.trim(); }).filter(Boolean);
         }
 
+        /** 日期格式化 yyyy-MM-dd */
+        function formatDate(d) {
+            var y = d.getFullYear();
+            var m = String(d.getMonth() + 1).padStart(2, '0');
+            var day = String(d.getDate()).padStart(2, '0');
+            return y + '-' + m + '-' + day;
+        }
+
+        /** 近 N 天（含今天）日期范围字符串 */
+        function getRecentDaysRange(days) {
+            var end = new Date();
+            var start = new Date();
+            start.setDate(end.getDate() - (days - 1));
+            return formatDate(start) + ' - ' + formatDate(end);
+        }
+
+        /** 从日期范围 input 拆出 { start_date, end_date } */
+        function getDateRangeParams() {
+            var raw = $('#fvDateRange').val().trim();
+            if (!raw) return { start_date: '', end_date: '' };
+            var parts = raw.split(' - ');
+            if (parts.length !== 2) return { start_date: '', end_date: '' };
+            return { start_date: parts[0].trim(), end_date: parts[1].trim() };
+        }
+
+        /** 组装通用 where（关键词 + 排序 + 日期） */
+        function buildWhere(extra) {
+            var dates = getDateRangeParams();
+            var w = {
+                keyword: $('#fvKeyword').val().trim(),
+                sort_field: currentSortField,
+                sort_order: currentSortOrder,
+                start_date: dates.start_date,
+                end_date: dates.end_date
+            };
+            if (extra) { $.extend(w, extra); }
+            return w;
+        }
+
+        // ========= 日期范围选择器初始化 =========
+        var defaultDateRange = getRecentDaysRange(7);
+        $('#fvDateRange').val(defaultDateRange);
+
+        laydate.render({
+            elem: '#fvDateRange',
+            trigger: 'click',
+            format: 'yyyy-MM-dd',
+            range: true,
+            max: 0,
+            value: defaultDateRange,
+            done: function(value) {
+                // 日期变化 -> 回到第一页刷新
+                tableIns.reload({
+                    page: { curr: 1 },
+                    where: buildWhere()
+                });
+            }
+        });
+
         // ========= 表格渲染 =========
         var currentSortField = null;
         var currentSortOrder = 'desc';
@@ -78,7 +150,7 @@
             elem: '#fvTable',
             url: '/new/api/freight_view/list',
             method: 'GET',
-            where: { keyword: '' },
+            where: buildWhere(),
             page: true,
             limit: 20,
             limits: [10, 20, 50, 100],
@@ -92,6 +164,9 @@
                     if (photos.length === 0) return '<span class="fv-photo-empty">-</span>';
                     return '<span class="fv-photo-badge" data-photos="' + encodeURIComponent(JSON.stringify(photos)) + '">' + photos.length + ' 张</span>';
                 }},
+                { field: 'shipper', title: '报销人', width: 120, align: 'left', templet: function(d){
+                    return d.shipper ? d.shipper : '<span class="fv-photo-empty">-</span>';
+                }},
                 { field: 'yunfei', title: '运费金额', width: 140, align: 'right', sort: true, templet: function(d){
                     var val = d.yunfei;
                     if (val === null || val === undefined || val === '') return '<span class="fv-num fv-photo-empty">-</span>';
@@ -101,7 +176,13 @@
                 }},
                 { field: 'amount', title: '订单金额', width: 140, align: 'right', sort: true, templet: function(d){ return fmtAmount(d.amount); } },
                 { field: 'ship_date', title: '发货日期', width: 180, align: 'left' },
-                { field: 'created_at', title: '创建时间', width: 180, align: 'left', sort: true }
+                { field: 'created_at', title: '创建时间', width: 180, align: 'left', sort: true },
+                { title: '操作', width: 120, align: 'center', templet: function(d){
+                    if (d.verification == 1) {
+                        return '<span class="fv-verified">已核销</span>';
+                    }
+                    return '<span class="fv-btn-verify" data-id="' + d.id + '">核销</span>';
+                }}
             ]],
             response: { statusCode: 200 },
             parseData: function(res) {
@@ -109,6 +190,7 @@
             },
             done: function(res, curr, count) {
                 $('.fv-photo-badge').off('click').on('click', handlePhotoClick);
+                $('.fv-btn-verify').off('click').on('click', handleVerifyClick);
             }
         });
 
@@ -121,11 +203,7 @@
             currentSortOrder = so;
             tableIns.reload({
                 initSort: obj,
-                where: {
-                    keyword: $('#fvKeyword').val().trim(),
-                    sort_field: sf,
-                    sort_order: so
-                }
+                where: buildWhere({ sort_field: sf, sort_order: so })
             });
         });
 
@@ -143,12 +221,37 @@
             });
         }
 
+        // ========= 核销操作 =========
+        function handleVerifyClick() {
+            var id = $(this).data('id');
+            if (!id) return;
+            layer.confirm('确认核销该订单吗？核销后无法撤销。', { icon: 3, title: '核销确认' }, function(index) {
+                layer.close(index);
+                $.ajax({
+                    url: '/new/api/freight_view/verify',
+                    type: 'POST',
+                    contentType: 'application/json',
+                    data: JSON.stringify({ id: id }),
+                    success: function(res) {
+                        if (res.code === 200) {
+                            layer.msg('核销成功', { icon: 1 });
+                            tableIns.reload({ where: buildWhere() });
+                        } else {
+                            layer.msg(res.msg || '核销失败', { icon: 2 });
+                        }
+                    },
+                    error: function() {
+                        layer.msg('网络错误，请稍后重试', { icon: 2 });
+                    }
+                });
+            });
+        }
+
         // ========= 搜索 =========
         function doSearch() {
-            var kw = $('#fvKeyword').val().trim();
             tableIns.reload({
                 page: { curr: 1 },
-                where: { keyword: kw, sort_field: currentSortField, sort_order: currentSortOrder }
+                where: buildWhere()
             });
         }
 
@@ -159,11 +262,27 @@
 
         $('#fvBtnReset').on('click', function() {
             $('#fvKeyword').val('');
+            $('#fvDateRange').val(getRecentDaysRange(7));
+            // 重置 laydate 显示值
+            laydate.render({
+                elem: '#fvDateRange',
+                trigger: 'click',
+                format: 'yyyy-MM-dd',
+                range: true,
+                max: 0,
+                value: getRecentDaysRange(7),
+                done: function(value) {
+                    tableIns.reload({
+                        page: { curr: 1 },
+                        where: buildWhere()
+                    });
+                }
+            });
             currentSortField = null;
             currentSortOrder = 'desc';
             tableIns.reload({
                 page: { curr: 1 },
-                where: { keyword: '', sort_field: null, sort_order: 'desc' }
+                where: buildWhere({ sort_field: null, sort_order: 'desc' })
             });
         });
     });

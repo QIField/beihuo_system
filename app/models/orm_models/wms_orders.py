@@ -1,5 +1,5 @@
 # from datetime import datetime
-from sqlalchemy import Column, Integer, String, Float, DateTime, Text
+from sqlalchemy import Column, Integer, String, Float, DateTime, Text, SmallInteger
 # from app.utils.orm import Base
 from .base_models import BaseModels
 
@@ -41,6 +41,8 @@ class WmsOrders(BaseModels):
     ship_date = Column(String(255), nullable=True, comment="发货日期")
     # 发货人
     shipper = Column(String(255), nullable=True, comment="发货人")
+    # 核销状态（0=未核销，1=已核销）
+    verification = Column(SmallInteger, nullable=True, default=0, comment="核销状态")
     # 创建时间
     created_at = Column(DateTime, nullable=True, comment="创建时间")
     # 照片（JSON 或文本格式）
@@ -110,6 +112,7 @@ class WmsOrders(BaseModels):
             "total_quantity": self.total_quantity,
             "ship_date": self.ship_date,
             "shipper": self.shipper,
+            "verification": int(self.verification) if self.verification is not None else 0,
             "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S") if self.created_at else None,
             "photos": self.photos,
         }

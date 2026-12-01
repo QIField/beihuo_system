@@ -18,7 +18,8 @@ from app.utils.orm.session import orm_session
 _MAX_LIMIT = 500
 
 
-def get_order_list(keyword="", page=1, limit=20, sort_field=None, sort_order='desc'):
+def get_order_list(keyword="", page=1, limit=20, sort_field=None, sort_order='desc',
+                   start_date=None, end_date=None):
     """
     分页查询订单列表（用于运费查看表格）
 
@@ -30,6 +31,8 @@ def get_order_list(keyword="", page=1, limit=20, sort_field=None, sort_order='de
     :param limit: 每页条数，默认 20，上限 500
     :param sort_field: 排序字段
     :param sort_order: 排序方向 'asc' / 'desc'
+    :param start_date: 创建日期起始（'yyyy-MM-dd'）
+    :param end_date: 创建日期结束（'yyyy-MM-dd'）
     :return: {"list": [...], "total": N, "page": N, "limit": N}
     """
     page = page if page and page > 0 else 1
@@ -44,8 +47,13 @@ def get_order_list(keyword="", page=1, limit=20, sort_field=None, sort_order='de
             limit=limit,
             sort_field=sort_field,
             sort_order=sort_order,
+            start_date=start_date,
+            end_date=end_date,
         )
-        stats = freight_view_dao.get_freight_stats(session, keyword=keyword)
+        stats = freight_view_dao.get_freight_stats(
+            session, keyword=keyword,
+            start_date=start_date, end_date=end_date,
+        )
 
     return {
         "list": rows,
@@ -93,3 +101,18 @@ def get_order_detail(order_id):
     """
     with orm_session() as session:
         return freight_view_dao.get_by_id(session, order_id)
+
+
+def verify_order(order_id):
+    """
+    核销订单（将 verification 置为 1）
+
+    :param order_id: 订单主键 ID
+    :return: 更新后的订单字典
+    :raises ValueError: 订单不存在时
+    """
+    if order_id is None:
+        raise ValueError("订单 ID 不能为空")
+
+    with orm_session() as session:
+        return freight_view_dao.verify_order(session, order_id)
