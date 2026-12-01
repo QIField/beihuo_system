@@ -181,8 +181,9 @@ def process_database_mode_api(supplier_name=None):
 
     db_manager = get_db_connection()
     if not db_manager:
-        print("[失败] 数据库连接失败")
-        return False
+        return []
+    # 关键：不覆盖主表 update_msg，保留 B2B 第一次上传写的 "产品数据不存在" 供 retry_upload 筛选
+    db_manager.skip_update_msg = True
 
     try:
         init_crmapp_created_products_table(db_manager)

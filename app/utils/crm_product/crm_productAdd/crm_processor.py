@@ -55,7 +55,11 @@ def _save_result(db_manager, oe_number: str, brand: str, result: ProcessResult):
 
     try:
         from .db_manager import update_msg_with_processed_result
-        update_msg_with_processed_result(db_manager, oe_number, brand, _format_result_message(result))
+        # database_mode 模式下传了 skip_update_msg=True 就跳过——
+        # 因为 retry_upload / 第二次 B2B 需要靠 update_msg LIKE '%产品数据不存在%' 筛选，
+        # 覆盖掉会导致扫不到
+        if not getattr(db_manager, 'skip_update_msg', False):
+            update_msg_with_processed_result(db_manager, oe_number, brand, _format_result_message(result))
     except Exception as e:
         print(f"更新数据库中 OE号 {oe_number} 和品牌 {brand} 的处理结果时出错: {e}")
 
