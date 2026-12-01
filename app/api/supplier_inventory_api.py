@@ -10,13 +10,31 @@
 """
 
 import json
+import math
 import uuid
 import pyodbc
 import requests
 from datetime import datetime
-from flask import jsonify
+from flask import Response
 
 from app.api import api_bp
+
+
+def _clean_nan(obj):
+    """递归清理 float('nan') → None，避免 JSON 序列化报错"""
+    if isinstance(obj, float) and math.isnan(obj):
+        return None
+    if isinstance(obj, dict):
+        return {k: _clean_nan(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clean_nan(v) for v in obj]
+    return obj
+
+
+def _json_response(payload, status=200):
+    """统一 JSON 响应：ensure_ascii=False 中文直显，allow_nan=False 拒绝 NaN"""
+    body = json.dumps(_clean_nan(payload), ensure_ascii=False, allow_nan=False, default=str)
+    return Response(body, status=status, mimetype='application/json; charset=utf-8')
 
 
 # ========== 常量 ==========
@@ -117,18 +135,18 @@ FETCHERS = {1: _fetch_tenglong, 2: _fetch_changsheng, 3: _fetch_jiapei}
 @api_bp.route('/supplier_inventory/<int:supplier_id>')
 def get_inventory(supplier_id):
     if supplier_id not in SUPPLIER_MAP:
-        return jsonify({'code': 404, 'msg': f'不支持的供应商 ID: {supplier_id}，可选: 1/2/3'}), 404
+        return _json_response({'code': 404, 'msg': f'不支持的供应商 ID: {supplier_id}，可选: 1/2/3'}, 404)
 
     supplier_name = SUPPLIER_MAP[supplier_id]
     fetcher = FETCHERS[supplier_id]
 
     try:
         rows = fetcher()
-        return jsonify({
+        return _json_response({
             'code': 0, 'msg': 'success',
             'supplier_id': supplier_id,
             'total': len(rows),
             'data': rows,
         })
     except Exception as e:
-        return jsonify({'code': 500, 'msg': f'{supplier_name}数据获取失败: {e}'}), 500
+        return _json_response({'code': 500, 'msg': f'{supplier_name}数据获取失败: {e}'}, 500)
